@@ -1,85 +1,147 @@
 # Rental Room
 
-A brokerage-free rental platform where tenants can find rooms and request a stay directly from the owner.
+Find a room, check the rent and request dates directly from the owner, without a brokerage fee.
 
-**Project status** — System design. This repository documents the planned application. The first implementation milestone is an Express API connected to MySQL.
+[Booking flow](#how-a-room-gets-booked) · [Architecture](#architecture) · [Data model](#data-model) · [API examples](#api-examples) · [Availability](#preventing-double-bookings) · [Build plan](#build-plan)
+
+> **Status · System design**  
+> This repository currently contains the design for a React, Express and MySQL application. The first coding milestone is a database health check. The routes below are planned.
 
 ## How a room gets booked
 
-An admin decides whether a listing can appear in search. The room owner decides who can book it.
+An owner lists **Room 101 in Vijay Nagar, Indore** for **₹8,000 per month**. An admin reviews the listing. Once published, it appears in searches for rooms in Indore under ₹9,000.
 
 ```mermaid
 flowchart TD
-    A[Owner submits a room] --> B{Admin review}
-    B -->|Needs changes| C[Owner edits the listing]
+    A[Owner submits listing] --> B{Admin review}
+    B -->|Needs changes| C[Owner edits listing]
     C --> A
-    B -->|Approved| D[Room appears in search]
+    B -->|Approve| D[Listing appears in search]
     D --> E[Tenant requests dates]
     E --> F{Owner decision}
     F -->|Reject| G[Request rejected]
     F -->|Accept| H{Dates still free?}
     H -->|Yes| I[Booking confirmed]
-    H -->|No| J[Return 409 Conflict]
+    H -->|No| J[409 Conflict]
 ```
 
 ### Three panels, one application
 
-| Panel | What the person can do | Access rule |
+| Panel | Actions | Access rules |
 | --- | --- | --- |
-| Tenant (`USER`) | Filter by city and budget, view photos, request dates and track bookings | Can cancel their own pending requests or confirmed bookings before move-in |
-| Owner (`OWNER`) | Create listings, upload photos, pause a listing and review incoming requests | Can manage only rooms they own and requests for those rooms |
-| Admin (`ADMIN`) | Review submitted rooms, publish listings or return them with a reason | Admin access is assigned separately from public signup |
+| Tenant · `USER` | Search by city and budget, view photos and request dates | Can track their own requests, withdraw a pending request or cancel a confirmed stay before move-in |
+| Owner · `OWNER` | Add photos, set rent, submit listings and review requests | Can manage only their own rooms and the requests for those rooms |
+| Admin · `ADMIN` | Publish listings or return them with a reason | Admin access is assigned separately from public signup |
+
+**Publishing and availability are separate.** Pausing a listing hides it from search and blocks new confirmations. Existing confirmed stays remain valid.
 
 ## Architecture
 
-One React application serves all three panels. An Express API checks the signed-in user's role and ownership of the requested resource before applying the business rules.
+One React app serves all three panels. The Express API checks the signed-in account's role and its access to the specific room or booking on every protected request.
 
-| Layer | Planned technology | Responsibility |
+| Layer | Planned stack | Responsibility |
 | --- | --- | --- |
-| Frontend | React | Search, room details and role-specific dashboards |
-| API | Node.js and Express | Authentication, validation, listing reviews and booking decisions |
-| Database | MySQL with InnoDB and `mysql2` | Relational data, parameterized queries and booking transactions |
-| Photos | Cloudinary | Image storage and delivery |
+| Interface | React | Search, room details and dashboards |
+| REST API | Node.js + Express | Authentication, validation, listing reviews and booking decisions |
+| Database | MySQL InnoDB + `mysql2` | Relationships, parameterized queries and transactions |
+| Photos | Cloudinary | Store and deliver images using keys saved in MySQL |
 
 ## Data model
 
-| Table | Key fields | Relationship |
-| --- | --- | --- |
-| `users` | `id`, `email`, `password_hash`, `role` | One account per unique email |
-| `rooms` | `id`, `owner_id`, `city`, `locality`, `monthly_rent`, `status` | One owner can list multiple rooms |
-| `room_photos` | `id`, `room_id`, `storage_key`, `sort_order` | One room can have multiple photos |
-| `bookings` | `id`, `room_id`, `user_id`, `start_date`, `end_date`, `rent_at_request`, `status` | Each request links one tenant to one room |
+```mermaid
+erDiagram
+    USERS ||--o{ ROOMS : owns
+    ROOMS ||--o{ ROOM_PHOTOS : has
+    USERS ||--o{ BOOKINGS : requests
+    ROOMS ||--o{ BOOKINGS : receives
+```
 
-The booking stores the advertised monthly rent at the time of the request so later price changes leave the original quote intact.
+| Table | Primary key | Foreign keys | Other key fields |
+| --- | --- | --- | --- |
+| `users` | `id` | — | `email` (unique), `password_hash`, `role` |
+| `rooms` | `id` | `owner_id` | `title`, `city`, `locality`, `monthly_rent`, `status`, `rejection_reason` |
+| `room_photos` | `id` | `room_id` | `storage_key`, `sort_order` |
+| `bookings` | `id` | `room_id`, `user_id` | `start_date`, `end_date`, `rent_at_request`, `status` |
+
+**Why store the rent twice?** If the owner raises the rent to ₹8,500 tomorrow, the original request still shows the ₹8,000 monthly rate the tenant saw.
+
+## API examples
+
+| Who | Method and path | Expected result |
+| --- | --- | --- |
+| Public | `GET /api/rooms?city=Indore&maxRent=9000` | Published rooms within budget |
+| Owner | `POST /api/rooms` | A new draft owned by the signed-in account |
+| Owner | `PATCH /api/rooms/:id/status` | Submit, pause or resume a listing |
+| Admin | `PATCH /api/admin/rooms/:id/review` | Publish a listing or reject it with a reason |
+| Tenant | `POST /api/bookings` | A pending request for the selected dates |
+| Owner | `PATCH /api/bookings/:id/decision` | Accept or reject a request for their room |
+| Tenant | `PATCH /api/bookings/:id/cancel` | Cancel an eligible booking |
+
+### Request a stay in Room 101
+
+The tenant sends the room and dates. The API reads the tenant ID from the signed-in account and the monthly rent from the room record.
+
+**Request** · `POST /api/bookings`
+
+```json
+{
+  "roomId": 101,
+  "startDate": "2027-01-10",
+  "endDate": "2027-01-20"
+}
+```
+
+**Example response** · `201 Created`
+
+```json
+{
+  "id": 42,
+  "roomId": 101,
+  "status": "PENDING",
+  "rentAtRequest": 8000
+}
+```
+
+The owner can now review request **42**. Only a `CONFIRMED` booking reserves dates.
 
 ## Preventing double bookings
 
-Only a `CONFIRMED` booking reserves dates. Two tenants can request the same room while both requests are `PENDING`.
+Suppose the owner confirms Room 101 for **10–20 January**. The move-out date is excluded, so another tenant can move in on 20 January.
 
-For example, Room 101 is booked from **10 January to 20 January**. The move-out date is excluded from the stay.
-
-| New request | Result | Reason |
+| New request | Expected result | Reason |
 | --- | --- | --- |
-| 15–25 January | Conflict | The stays overlap from 15 January until move-out on 20 January |
-| 20–28 January | Available | The previous tenant moves out on the new tenant's start date |
+| 15–25 January | `409 Conflict` | The stays overlap |
+| 20–28 January | Available | The first tenant moves out on the 20th |
+| 20–20 January | `400 Bad Request` | Move-out must be after move-in |
 
-When an owner accepts a request, the API will use one MySQL connection for the full transaction.
+Two tenants can have overlapping pending requests. To handle simultaneous approvals, every confirmation uses one MySQL connection and follows the same lock order.
 
-1. Begin the transaction and lock the room row with `SELECT ... FOR UPDATE`.
-2. Lock the booking row and verify the owner, listing status, request status and dates.
-3. Check for confirmed stays where `start_date < requested_end AND end_date > requested_start` for the same room.
-4. Roll back and return `409 Conflict` on overlap. Otherwise, confirm the booking and commit.
+1. Begin a transaction and lock the room row with `SELECT ... FOR UPDATE`.
+2. Lock the request row. Verify ownership, the room ID, the dates and the `PUBLISHED` and `PENDING` states.
+3. Run the conflict check below with `[roomId, requestedEnd, requestedStart]`.
+4. If a row matches, roll back and return `409 Conflict`. Otherwise, set the request to `CONFIRMED` and commit.
 
-**Concurrency test** — Accept two overlapping requests for the same room at the same time. Exactly one should become `CONFIRMED`.
+```sql
+SELECT id
+FROM bookings
+WHERE room_id = ?
+  AND status = 'CONFIRMED'
+  AND start_date < ?
+  AND end_date > ?
+LIMIT 1 FOR UPDATE
+```
+
+The second approval waits for the room lock. Once the first approval commits, the second check sees the confirmed stay.
 
 ## Build plan
 
-- [x] Define the roles, listing lifecycle, booking rules and SQL relationships.
-- [ ] Connect Express to MySQL and add `GET /api/health`.
-- [ ] Implement signup, login and role checks.
-- [ ] Build the owner listing form and admin review queue.
-- [ ] Add room search, filters and listing details in React.
-- [ ] Implement booking requests, owner decisions and cancellations.
-- [ ] Test simultaneous approvals and attempts to modify another owner's room.
+- [x] Define roles, listing states, booking rules and table relationships.
+- [ ] Connect Express to MySQL. Verify that `GET /api/health` returns `200` when the database responds and `503` when it is unavailable.
+- [ ] Add signup, login and role checks. Reject public attempts to register as an admin.
+- [ ] Build the owner form and admin queue. Keep drafts out of public search.
+- [ ] Add React search and room details. Find Room 101 using the Indore budget filter.
+- [ ] Implement booking requests, owner decisions and tenant cancellations.
+- [ ] Test two simultaneous approvals for overlapping dates. Exactly one should succeed.
+- [ ] Verify that an owner trying to edit another owner's room gets `403 Forbidden`.
 
 The first release covers whole-room bookings. Payments and in-app chat are planned for a later release.
