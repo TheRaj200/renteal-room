@@ -41,7 +41,7 @@ One React app serves all three panels. The Express API checks the signed-in acco
 
 | Layer | Planned stack | Responsibility |
 | --- | --- | --- |
-| Interface | React | Search, room details and dashboards |
+| Interface | React | Search, room details and dashboards | All fast single 
 | REST API | Node.js + Express | Authentication, validation, listing reviews and booking decisions |
 | Database | MySQL InnoDB + `mysql2` | Relationships, parameterized queries and transactions |
 | Photos | Cloudinary | Store and deliver images using keys saved in MySQL |
